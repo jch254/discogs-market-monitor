@@ -23,6 +23,8 @@ provider:
   runtime: nodejs22.x
   stage: prod
   region: ap-southeast-2
+  # Keep Lambda logs bounded (checkReleaseMarketplace logs heavily).
+  logRetentionInDays: 30
   # Browser signup form (discogs.603.nz) is cross-origin to the API, so enable
   # CORS on the HTTP API. This also auto-handles the OPTIONS preflight.
   httpApi:
