@@ -29,7 +29,7 @@ describe('sendWantlistDigestEmail', () => {
     resend.send.mockResolvedValue({ data: { id: 'resend-123' }, error: null });
 
     await expect(
-      sendWantlistDigestEmail(DESTINATION, 'jordy', 'New Zealand', []),
+      sendWantlistDigestEmail(DESTINATION, 'jordy', []),
     ).resolves.toEqual({ id: 'resend-123' });
   });
 
@@ -43,7 +43,7 @@ describe('sendWantlistDigestEmail', () => {
     });
 
     await expect(
-      sendWantlistDigestEmail(DESTINATION, 'jordy', 'New Zealand', []),
+      sendWantlistDigestEmail(DESTINATION, 'jordy', []),
     ).rejects.toThrow(EmailSendError);
   });
 
@@ -56,12 +56,9 @@ describe('sendWantlistDigestEmail', () => {
       },
     });
 
-    const error = await sendWantlistDigestEmail(
-      DESTINATION,
-      'jordy',
-      'New Zealand',
-      [],
-    ).catch(e => e);
+    const error = await sendWantlistDigestEmail(DESTINATION, 'jordy', []).catch(
+      e => e,
+    );
 
     expect(error).toBeInstanceOf(EmailSendError);
     expect(error.message).not.toContain(DESTINATION);
@@ -75,7 +72,7 @@ describe('sendRegistrationConfirmationEmail', () => {
     resend.send.mockResolvedValue({ data: { id: 'resend-456' }, error: null });
 
     await expect(
-      sendRegistrationConfirmationEmail(DESTINATION, 'jordy', 'New Zealand'),
+      sendRegistrationConfirmationEmail(DESTINATION, 'jordy'),
     ).resolves.toEqual({ id: 'resend-456' });
   });
 
@@ -85,11 +82,9 @@ describe('sendRegistrationConfirmationEmail', () => {
       error: { name: 'rate_limit_exceeded', message: `Slow down ${DESTINATION}` },
     });
 
-    const error = await sendRegistrationConfirmationEmail(
-      DESTINATION,
-      'jordy',
-      'New Zealand',
-    ).catch(e => e);
+    const error = await sendRegistrationConfirmationEmail(DESTINATION, 'jordy').catch(
+      e => e,
+    );
 
     expect(error).toBeInstanceOf(EmailSendError);
     expect(error.message).not.toContain(DESTINATION);

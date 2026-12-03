@@ -5,8 +5,8 @@ import { debugLog } from './utils';
 
 // Scheduled fan-out. Replaces the old single-user EventBridge schedule: lists
 // every registered monitor and starts one isolated Step Functions execution per
-// user. Per-user executions keep one user's failure from affecting another and
-// keep each run within the Distributed Map concurrency limits.
+// user. Per-user executions keep one user's failure (e.g. a private wantlist
+// without a token) from affecting another.
 
 export async function handler(_event: unknown, _context: Context) {
   const monitors = await listMonitors();

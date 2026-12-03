@@ -39,13 +39,13 @@ const mockedPurgeUserState = vi.mocked(purgeUserState);
 
 const DESTINATION = 'private-address@example.com';
 
-const postEvent = (): APIGatewayProxyEventV2 =>
+const postEvent = (extra: Record<string, unknown> = {}): APIGatewayProxyEventV2 =>
   ({
     requestContext: { http: { method: 'POST' } },
     body: JSON.stringify({
       username: 'jordy',
-      shipsFrom: 'New Zealand',
       destinationEmail: DESTINATION,
+      ...extra,
     }),
   }) as any;
 
@@ -59,7 +59,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockedPutMonitor.mockResolvedValue({
     username: 'jordy',
-    shipsFrom: 'New Zealand',
     destinationEmail: DESTINATION,
   } as any);
   mockedConfirmation.mockResolvedValue({ id: 'resend-1' });
@@ -72,6 +71,18 @@ describe('registerMonitor handler', () => {
     expect(response.statusCode).toBe(200);
     expect(mockedPutMonitor).toHaveBeenCalledTimes(1);
     expect(mockedStartExecution).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts and ignores a legacy shipsFrom field', async () => {
+    const response: any = await handler(postEvent({ shipsFrom: 'New Zealand' }));
+
+    expect(response.statusCode).toBe(200);
+    expect(mockedPutMonitor).toHaveBeenCalledWith({
+      username: 'jordy',
+      destinationEmail: DESTINATION,
+      discogsToken: undefined,
+    });
+    expect(mockedConfirmation).toHaveBeenCalledWith(DESTINATION, 'jordy');
   });
 
   it('still registers when the confirmation email fails, logging safely', async () => {
@@ -98,7 +109,6 @@ describe('registerMonitor handler', () => {
   it('purges the user state partition on unregister, keyed by stored casing', async () => {
     mockedGetMonitor.mockResolvedValue({
       username: 'Jordy',
-      shipsFrom: 'New Zealand',
       destinationEmail: DESTINATION,
     } as any);
     mockedPurgeUserState.mockResolvedValue(42);
@@ -115,7 +125,6 @@ describe('registerMonitor handler', () => {
   it('keeps the monitor when the purge fails so the DELETE can be retried', async () => {
     mockedGetMonitor.mockResolvedValue({
       username: 'jordy',
-      shipsFrom: 'New Zealand',
       destinationEmail: DESTINATION,
     } as any);
     mockedPurgeUserState.mockRejectedValue(new Error('throttled'));

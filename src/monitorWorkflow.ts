@@ -1,4 +1,5 @@
-import { SFNClient, StartExecutionCommand } from '@aws-sdk/client-sfn';
+import { StartExecutionCommand, SFNClient } from '@aws-sdk/client-sfn';
+import { MonitorRunInput } from './interfaces';
 import { Monitor } from './monitorRepository';
 
 // Starts one isolated Step Functions execution for a single monitor. Shared by
@@ -25,11 +26,14 @@ const safeExecutionName = (username: string) => {
 };
 
 export const startMonitorExecution = async (
-  monitor: Pick<
-    Monitor,
-    'username' | 'shipsFrom' | 'destinationEmail' | 'discogsToken'
-  >,
+  monitor: Pick<Monitor, 'username' | 'destinationEmail' | 'discogsToken'>,
 ): Promise<void> => {
+  const input: MonitorRunInput = {
+    username: monitor.username,
+    destinationEmail: monitor.destinationEmail,
+    discogsToken: monitor.discogsToken,
+  };
+
   if (!STATE_MACHINE_ARN) {
     throw new Error('STATE_MACHINE_ARN is not configured');
   }
@@ -38,12 +42,7 @@ export const startMonitorExecution = async (
     new StartExecutionCommand({
       stateMachineArn: STATE_MACHINE_ARN,
       name: safeExecutionName(monitor.username),
-      input: JSON.stringify({
-        username: monitor.username,
-        shipsFrom: monitor.shipsFrom,
-        destinationEmail: monitor.destinationEmail,
-        discogsToken: monitor.discogsToken,
-      }),
+      input: JSON.stringify(input),
     }),
   );
 };

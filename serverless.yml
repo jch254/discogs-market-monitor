@@ -8,22 +8,12 @@ plugins:
 package:
   individually: true
 
-# node-tls-client impersonates a browser TLS handshake to read Discogs sell
-# pages (see src/marketplaceRss.ts). It loads a native helper via koffi, which
-# esbuild cannot bundle, so keep both external; Serverless ships them as real
-# node_modules in the deployment package instead.
-build:
-  esbuild:
-    external:
-      - koffi
-      - node-tls-client
-
 provider:
   name: aws
   runtime: nodejs22.x
   stage: prod
   region: ap-southeast-2
-  # Keep Lambda logs bounded (checkReleaseMarketplace logs heavily).
+  # Keep Lambda logs bounded.
   logRetentionInDays: 30
   # Browser signup form (discogs.603.nz) is cross-origin to the API, so enable
   # CORS on the HTTP API. This also auto-handles the OPTIONS preflight.
@@ -40,26 +30,16 @@ provider:
         - content-type
   environment:
     # Single physical DynamoDB table (created in infrastructure/ via the shared
-    # dynamodb-single-table module). Holds ReleaseCheckState rows now and other
-    # entities later under distinct key prefixes.
+    # dynamodb-single-table module). Holds Monitor, ReleaseStats and PriceAlert
+    # rows under distinct key prefixes.
     DYNAMODB_TABLE: ${self:service}-entities
     DISCOGS_USER_TOKEN: ${ssm:/discogs-market-monitor/discogs_user_token, env:DISCOGS_USER_TOKEN, ''}
     RESEND_API_KEY: ${ssm:/discogs-market-monitor/resend_api_key, env:RESEND_API_KEY, ''}
     SENDER_EMAIL: ${ssm:/discogs-market-monitor/sender_email, env:SENDER_EMAIL, ''}
     # The scheduled dispatcher and the signup API both start workflow executions.
     STATE_MACHINE_ARN: arn:aws:states:${aws:region}:${aws:accountId}:stateMachine:${self:service}-market-monitor
-    # Sell-page scraper tuning (see src/scraperConfig.ts for validation and
-    # bounds; invalid values fall back to these defaults at runtime). Resolved
-    # from the deployer's environment so they can be tuned without a code
-    # change.
-    SCRAPER_REQUEST_TIMEOUT_MS: ${env:SCRAPER_REQUEST_TIMEOUT_MS, '25000'}
-    SCRAPER_MAX_ATTEMPTS: ${env:SCRAPER_MAX_ATTEMPTS, '4'}
-    SCRAPER_CIRCUIT_FAILURE_THRESHOLD: ${env:SCRAPER_CIRCUIT_FAILURE_THRESHOLD, '3'}
-    SCRAPER_CIRCUIT_OPEN_MS: ${env:SCRAPER_CIRCUIT_OPEN_MS, '120000'}
-    # Comma-separated profile names (e.g. safari_16_0,firefox_117). Empty means
-    # "use the verified defaults in scraperConfig.ts". The default can't be
-    # inlined here: Serverless' placeholder parser splits on the comma.
-    SCRAPER_PROFILES: ${env:SCRAPER_PROFILES, ''}
+    # Milliseconds between Discogs API requests per container (60/min limit).
+    DISCOGS_THROTTLE_MS: ${env:DISCOGS_THROTTLE_MS, '1100'}
   iam:
     role:
       statements:
@@ -109,22 +89,14 @@ functions:
           enabled: true
 
   # Step Functions workflow Lambdas.
-  getWantlist:
-    handler: src/getWantlist.handler
+  checkReleases:
+    handler: src/checkReleases.handler
     memorySize: 256
-    timeout: 300
-
-  checkReleaseMarketplace:
-    handler: src/checkReleaseMarketplace.handler
-    memorySize: 256
-    # Single-release unit of work; targets < 2s but needs headroom for (a) the
-    # sell-page scraper's in-process retries (up to 4 attempts x 25s hard
-    # timeout + backoff when Cloudflare blocks) and (b) first-ever checks of
-    # heavily-listed releases, which fetch every listing at >= 1.1s each. A
-    # timeout mid-run is safe: listing writes are idempotent and the seen-ids
-    # state is only persisted on success, so the Step Functions retry resumes
-    # cleanly.
-    timeout: 300
+    # One chunk of the wantlist per invocation. The handler stops starting new
+    # Discogs requests with CHUNK_TIME_RESERVE_MS left and returns a cursor, so
+    # a big wantlist is processed over several invocations (about 700
+    # releases each at the 60/min API limit).
+    timeout: 900
 
   sendDigest:
     handler: src/sendDigest.handler
@@ -137,70 +109,69 @@ stepFunctions:
       name: ${self:service}-market-monitor
       role:
         Fn::GetAtt: [MarketMonitorStateMachineRole, Arn]
-      # Started per-registered-user by the scheduled dispatchMonitors Lambda.
-      # Each execution input is { username, shipsFrom, destinationEmail,
+      # Started per-registered-user by the scheduled dispatchMonitors Lambda
+      # (and once on signup). Execution input is { username, destinationEmail,
       # discogsToken? } for one monitor.
+      #
+      # Deliberately minimal (Standard, three states, no Map): the per-release
+      # work is a single API call, so one Lambda loops over the wantlist and
+      # the Choice re-invokes it until the whole wantlist is done. Express
+      # doesn't fit: the biggest wantlist (~9.7k releases) takes about three
+      # hours at the API rate limit. Billed transitions per run are about
+      # 2 x chunks + 1.
       definition:
-        Comment: Incremental, rate-limit-safe Discogs wantlist marketplace monitor.
-        StartAt: GetWantlist
+        Comment: Discogs wantlist marketplace monitor (official API, num_for_sale and lowest_price).
+        StartAt: CheckReleases
         States:
-          GetWantlist:
+          CheckReleases:
             Type: Task
             Resource:
-              Fn::GetAtt: [GetWantlistLambdaFunction, Arn]
-            ResultPath: $
-            Next: ProcessReleases
-          ProcessReleases:
-            Type: Map
-            ItemsPath: $.items
-            # Unit of work is one (userId, releaseId). Low concurrency keeps the
-            # shared Discogs IP rate-limit-safe; per-release 429 retry absorbs bursts.
-            MaxConcurrency: 2
-            # SendDigest reads un-notified listings from DynamoDB rather than
-            # Map output. A failed release check should delay that release
-            # until a future run, not block the digest for listings discovered
-            # by successful release checks. So a release that Cloudflare
-            # refuses to serve even after session rotation and Step Functions
-            # retries costs one release, not the whole run - while a run where
-            # more than a quarter of releases fail still fails loudly. (Fixed
-            # value: serverless-step-functions compiles this at package time,
-            # so it is not runtime-env-configurable.)
-            ToleratedFailurePercentage: 25
-            ItemProcessor:
-              ProcessorConfig:
-                Mode: DISTRIBUTED
-                ExecutionType: STANDARD
-              StartAt: CheckRelease
-              States:
-                CheckRelease:
-                  Type: Task
-                  Resource:
-                    Fn::GetAtt: [CheckReleaseMarketplaceLambdaFunction, Arn]
-                  Retry:
-                    # Isolated per-release backoff. The Lambda already retries
-                    # Cloudflare blocks in-process with session rotation, so
-                    # fewer, longer-spaced attempts here; a retry often lands
-                    # on the same warm container, which by then has rotated to
-                    # a fresh session.
-                    - ErrorEquals: [States.ALL]
-                      IntervalSeconds: 10
-                      MaxAttempts: 3
-                      BackoffRate: 2
-                  End: true
-            ResultPath: $.results
-            Next: SendDigest
+              Fn::GetAtt: [CheckReleasesLambdaFunction, Arn]
+            Retry:
+              # Transient Lambda service errors only.
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 5
+                MaxAttempts: 2
+                BackoffRate: 2
+              # Discogs 429s that outlasted in-process backoff: pause, resume
+              # from the same cursor (recently-checked releases are skipped).
+              - ErrorEquals: [DiscogsRateLimited]
+                IntervalSeconds: 60
+                MaxAttempts: 2
+                BackoffRate: 2
+              # Anything else (e.g. WantlistAccessError for a 401/403/404
+              # wantlist) fails fast: a retry won't change the answer.
+            Next: MoreReleases
+          MoreReleases:
+            Type: Choice
+            Choices:
+              - Variable: $.done
+                BooleanEquals: false
+                Next: CheckReleases
+            Default: SendDigest
           SendDigest:
             Type: Task
             Resource:
               Fn::GetAtt: [SendDigestLambdaFunction, Arn]
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                  - EmailSendError
+                IntervalSeconds: 30
+                MaxAttempts: 2
+                BackoffRate: 2
             End: true
 
 resources:
   Resources:
-    # Custom execution role for the state machine. A Distributed Map runs child
-    # executions, so it needs states:StartExecution on itself plus
-    # Describe/Stop/Redrive on its executions, and the EventBridge managed-rule
-    # permissions.
+    # Execution role for the state machine: invoke the two workflow Lambdas.
     MarketMonitorStateMachineRole:
       Type: AWS::IAM::Role
       Properties:
@@ -219,27 +190,5 @@ resources:
                 - Effect: Allow
                   Action: lambda:InvokeFunction
                   Resource:
-                    - Fn::GetAtt: [GetWantlistLambdaFunction, Arn]
-                    - Fn::GetAtt: [CheckReleaseMarketplaceLambdaFunction, Arn]
+                    - Fn::GetAtt: [CheckReleasesLambdaFunction, Arn]
                     - Fn::GetAtt: [SendDigestLambdaFunction, Arn]
-                - Effect: Allow
-                  Action: states:StartExecution
-                  Resource:
-                    - arn:aws:states:${aws:region}:${aws:accountId}:stateMachine:${self:service}-market-monitor
-                - Effect: Allow
-                  Action:
-                    - states:DescribeExecution
-                    - states:StopExecution
-                    # Redriving an execution whose Distributed Map failed makes
-                    # this role redrive the Map Run's child executions, so the
-                    # console "Redrive from failure" fails without this.
-                    - states:RedriveExecution
-                  Resource:
-                    - arn:aws:states:${aws:region}:${aws:accountId}:execution:${self:service}-market-monitor/*
-                - Effect: Allow
-                  Action:
-                    - events:PutTargets
-                    - events:PutRule
-                    - events:DescribeRule
-                  Resource:
-                    - arn:aws:events:${aws:region}:${aws:accountId}:rule/StepFunctionsGetEventsForMapStateRule

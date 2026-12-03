@@ -20,7 +20,6 @@ const sk = (username: string) => `MONITOR#${username.toLowerCase()}`;
 
 export interface Monitor {
   username: string;
-  shipsFrom: string; // Multiple supported - comma separated
   destinationEmail: string;
   // Optional per-user Discogs personal access token. Required to read a
   // private wantlist; public wantlists work without it (falls back to the
@@ -49,7 +48,6 @@ export const isMonitorStoreEnabled = () => TABLE_NAME !== '';
 // username refreshes config without losing the original signup timestamp.
 export const putMonitor = async (input: {
   username: string;
-  shipsFrom: string;
   destinationEmail: string;
   discogsToken?: string;
   enabled?: boolean;
@@ -59,7 +57,6 @@ export const putMonitor = async (input: {
 
   const monitor: Monitor = {
     username: input.username,
-    shipsFrom: input.shipsFrom,
     destinationEmail: input.destinationEmail,
     discogsToken: input.discogsToken,
     enabled: input.enabled ?? existing?.enabled ?? true,

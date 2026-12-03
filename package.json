@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "dev": "serverless invoke local --function getWantlist --path test.json",
+    "dev": "serverless invoke local --function checkReleases --path test.json",
     "deploy": "cross-env NODE_ENV=production serverless deploy",
     "package": "cross-env NODE_ENV=production serverless package",
     "verify:package": "./scripts/verify-package.bash"
@@ -20,15 +20,11 @@
     "@aws-sdk/client-dynamodb": "^3.1057.0",
     "@aws-sdk/client-sfn": "^3.1057.0",
     "@aws-sdk/lib-dynamodb": "^3.1057.0",
-    "disconnect": "^1.2.2",
-    "lodash": "^4.17.23",
     "node": "^25.8.2",
-    "node-tls-client": "^2.1.0",
     "resend": "^6.10.0"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.161",
-    "@types/lodash": "^4.17.24",
     "@types/node": "^25.5.0",
     "cross-env": "^10.1.0",
     "serverless": "^4.33.2",

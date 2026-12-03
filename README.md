@@ -2,11 +2,11 @@
 
 ![Build Status](https://codebuild.ap-southeast-2.amazonaws.com/badges?uuid=eyJlbmNyeXB0ZWREYXRhIjoiUDhXeDRQQlY5UXRDRDY1RHVDSm5sK1d6TEp0UDR0QTl3QXE4V0NoZkZKZFZ6SVp3WUJBSFVtdW9iMm5CQlVzbVl5b2hHZi8zUEptZGMzdmo3b0JOcHlZPSIsIml2UGFyYW1ldGVyU3BlYyI6Inh5aTgyT0NBa2VnVmxtVFkiLCJtYXRlcmlhbFNldFNlcmlhbCI6MX0%3D&branch=master)
 
-Discogs Wantlist Marketplace Monitor powered by Serverless, Step Functions, TypeScript and Node.js. The monitor scans the Discogs Marketplace for listings from the specified user's wantlist in the specified countries and sends a digest email of newly-seen matching listings to the specified email address. It runs as an AWS Step Functions workflow — immediately when you sign up, then on a schedule every twelve hours via EventBridge. This saves manually searching through your wantlist for local listings.
-
-Processing is incremental and rate-limit-safe: each release is checked independently, results are deduped in DynamoDB, and only newly-seen listings are emailed.
+Discogs Wantlist Marketplace Monitor powered by Serverless, Step Functions, TypeScript and Node.js. For every release on a user's wantlist it tracks how many copies are for sale and the lowest price, using the official [Discogs API](https://www.discogs.com/developers) (`GET /marketplace/stats/{release_id}`), and emails a digest when more copies go on sale or the lowest price drops. It runs as an AWS Step Functions workflow: immediately when you sign up, then every twelve hours via EventBridge.
 
 It is multi-tenant: anyone can self-register their own monitor via a small HTTP API. Registering runs the workflow immediately for that user, and a scheduled dispatcher then re-runs it independently for every registered user every twelve hours.
+
+> **What it tracks:** the number of copies for sale and the lowest price per release. The official API has no endpoint that lists a release's individual marketplace listings, so the monitor can't filter by the country a listing ships from or show per-listing details (condition, seller, comments). Each digest entry links to the release's sell page on Discogs, where those details are one click away.
 
 ## Sign up (register your own monitor)
 
@@ -19,18 +19,18 @@ curl -X POST https://<your-api-host>/monitors \
   -H 'content-type: application/json' \
   -d '{
     "username": "your_discogs_username",
-    "shipsFrom": "Australia, New Zealand",
     "destinationEmail": "you@internet.com",
     "discogsToken": "optional_personal_access_token"
   }'
 ```
 
-- `username` (required) — your Discogs username; its wantlist is scanned.
-- `shipsFrom` (required) — one or more countries, comma separated.
-- `destinationEmail` (required) — where the digest is emailed.
-- `discogsToken` (optional) — a [Discogs personal access token](https://www.discogs.com/settings/developers). Required only to read a **private** wantlist; public wantlists work without it (the shared service token is used as a fallback). The token is stored but never returned by the API.
+- `username` (required): your Discogs username; its wantlist is checked.
+- `destinationEmail` (required): where the digest is emailed.
+- `discogsToken` (optional): a [Discogs personal access token](https://www.discogs.com/settings/developers). Required only to read a **private** wantlist; public wantlists work without it (the shared service token is used as a fallback). When set it is also used for the marketplace stats calls, so prices come back in that account's currency. The token is stored but never returned by the API.
 
-The endpoint upserts by username, so re-posting updates your config. Posting prints the stored config back (with `hasDiscogsToken` instead of the secret), sends a confirmation email, and kicks off an immediate first run so you don't wait up to twelve hours for your first digest.
+A `shipsFrom` field from older clients is accepted and ignored.
+
+The endpoint upserts by username, so re-posting updates your config. Posting prints the stored config back (with `hasDiscogsToken` instead of the secret), sends a confirmation email, and kicks off an immediate first run. The first run records a baseline for every release, so your first digest arrives once something changes.
 
 Unsubscribe:
 
@@ -38,7 +38,7 @@ Unsubscribe:
 curl -X DELETE https://<your-api-host>/monitors/your_discogs_username
 ```
 
-Unsubscribing also purges the user's stored workflow state (release-check state and the listing ledger), so re-registering later starts from a clean slate — the first run after re-registration behaves like a fresh full scan.
+Unsubscribing also purges the user's stored workflow state (release snapshots and the alert ledger), so re-registering later starts from a fresh baseline.
 
 After Serverless deploys, the API host is printed in the stack outputs (the `httpApi` endpoint).
 
@@ -46,23 +46,21 @@ After Serverless deploys, the API host is printed in the stack outputs (the `htt
 
 ## Frontend (signup UI)
 
-A small self-service web UI for the same `POST /monitors` / `DELETE /monitors/{username}` API is hosted at **[discogs.603.nz](https://discogs.603.nz)** — register or unsubscribe a monitor without touching `curl`. It's a separate [Astro](https://astro.build) + Tailwind static site (private S3 served by CloudFront, TLS via ACM, DNS in Cloudflare) with its own Terraform stack and CI pipeline. The API base URL is baked in at build time via `PUBLIC_API_BASE_URL`. See [/frontend](./frontend) and [/frontend/infrastructure](./frontend/infrastructure).
+A small self-service web UI for the same `POST /monitors` / `DELETE /monitors/{username}` API is hosted at **[discogs.603.nz](https://discogs.603.nz)**, so you can register or unsubscribe a monitor without `curl`. It's a separate [Astro](https://astro.build) + Tailwind static site (private S3 served by CloudFront, TLS via ACM, DNS in Cloudflare) with its own Terraform stack and CI pipeline. The API base URL is baked in at build time via `PUBLIC_API_BASE_URL`. See [/frontend](./frontend) and [/frontend/infrastructure](./frontend/infrastructure).
 
 ## Technologies Used
 
 - [Serverless](https://github.com/serverless/serverless)
 - [Serverless Step Functions](https://github.com/serverless-operations/serverless-step-functions)
-- [AWS Step Functions](https://aws.amazon.com/step-functions/) (Distributed Map)
+- [AWS Step Functions](https://aws.amazon.com/step-functions/)
 - [Amazon DynamoDB](https://aws.amazon.com/dynamodb/)
 - [TypeScript](https://github.com/microsoft/typescript)
-- [Node.js](https://github.com/nodejs/node)
-- [Disconnect](https://github.com/bartve/disconnect)
-- [node-tls-client](https://github.com/Sahil1337/node-tls-client) (browser-TLS fetch of Discogs sell pages)
+- [Node.js](https://github.com/nodejs/node) (built-in `fetch` against the Discogs API)
 - [Resend](https://github.com/resendlabs/resend-node)
 
 ## Architecture
 
-Users self-register monitors through an HTTP API; registering starts an immediate Step Functions execution for that user. An EventBridge schedule then triggers a dispatcher every twelve hours that lists every registered monitor and starts one isolated execution per user. Both paths start the same state machine. Within an execution, the unit of work is a single `(userId, releaseId)`, not the whole wantlist, so execution scales linearly and never times out.
+Users self-register monitors through an HTTP API; registering starts an immediate Step Functions execution for that user. An EventBridge schedule then triggers a dispatcher every twelve hours that lists every registered monitor and starts one isolated execution per user. Both paths start the same state machine.
 
 ```
                  POST /monitors                    DELETE /monitors/{username}
@@ -74,142 +72,122 @@ Users self-register monitors through an HTTP API; registering starts an immediat
               └───────────────────────────────┬───────────────────────────────┘
                                                ▼
                               DynamoDB (Monitors) + StartExecution
-                                  (immediate first run on the same
-                                   state machine the schedule uses, below)
 
 EventBridge (rate: 12h)
         │
         ▼
 ┌──────────────────────── dispatchMonitors Lambda ───────────────────────┐
 │  list all Monitors ──► StartExecution per enabled user                  │
-│  input: { username, shipsFrom, destinationEmail, discogsToken? }        │
+│  input: { username, destinationEmail, discogsToken? }                   │
 └───────────────────────────────┬─────────────────────────────────────────┘
                                  ▼  (one execution per user)
-┌─────────────────────────────────────────────────────────────┐
-│ Step Functions state machine                                 │
-│                                                              │
-│  GetWantlist ──► Map (DISTRIBUTED, MaxConcurrency 2) ──► SendDigest
-│  (one task         │  CheckReleaseMarketplace                │
-│   per release;     │  · scrape sell page for listing ids     │
-│   uses user's      │  · fetch only NEW ids via Discogs API   │
-│   token)           │  · filter shipsFrom                      │
-│                    │  · record new matches (un-notified)     │
-│                    │  Retry: exponential backoff per release │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│ Step Functions state machine (Standard, 3 states)                 │
+│                                                                   │
+│  CheckReleases ──► MoreReleases (Choice) ──done──► SendDigest     │
+│   ▲  · read wantlist page by page          │                      │
+│   │  · GET /marketplace/stats per release  │                      │
+│   │  · compare with stored snapshot        │                      │
+│   │  · record alert on change              │                      │
+│   └──────────────── not done ──────────────┘                      │
+└──────────────────────────────────────────────────────────────────┘
         │                                       │
         ▼                                       ▼
   DynamoDB (single table)              Resend (one digest email
-  · Monitor                             of un-notified listings,
+  · Monitor                             of un-notified alerts,
     PK MONITOR SK MONITOR#<username>    then marks them notified)
-  · ReleaseCheckState
+  · ReleaseStats (last snapshot)
     PK USER#<id> SK RELEASE#<id>
-  · MarketplaceListingState
-    PK USER#<id> SK LISTING#<id>
+  · PriceAlert (notification ledger)
+    PK USER#<id> SK ALERT#<id>
 ```
 
 Key properties:
 
-- **Multi-tenant** — users sign up via `POST /monitors`; the scheduled `dispatchMonitors` Lambda fans one Step Functions execution out per registered user, so one user's failure or rate-limit never affects another.
-- **Rate-limit safe** — low Map concurrency plus a fixed throttle and jittered exponential backoff on Discogs `429`s; failures are isolated per release so one bad release never fails the run.
-- **Incremental** — `ReleaseCheckState` skips releases checked within the last hour and tracks seen listing ids, so each run only fetches genuinely new listings.
-- **Idempotent** — new listings are written to `MarketplaceListingState` with a conditional put; `SendDigest` emails un-notified rows then marks them notified, so retries never duplicate or drop a digest.
-- **One digest per run** — a single formatted HTML email (with plain-text fallback) per run, containing only newly-seen listings.
+- **Small state, any wantlist size.** `CheckReleases` works through the wantlist until its Lambda time budget runs low, then returns a cursor (`{ page, offset }`) and the Choice loops back to it. The execution state never carries the wantlist (that is what used to hit the 256 KB payload limit on a 9,000+ release wantlist).
+- **Cheap to run.** No Map state: a run costs about `2 x chunks + 1` state transitions. A chunk covers about 700 releases, so a 600-release wantlist is about 3 transitions per run and a 9,700-release one about 30. Express doesn't fit because the biggest wantlist takes about three hours at the API rate limit.
+- **Rate-limit safe.** Requests are paced to one per `DISCOGS_THROTTLE_MS` (1.1 s, just under Discogs' 60/min authenticated limit). When `X-Discogs-Ratelimit-Remaining` drops to 5 or fewer the client pauses for 10 s, and 429s are retried in-process with jittered exponential backoff. If 429s persist, the chunk fails with `DiscogsRateLimited` and Step Functions retries it after a minute, resuming where it left off.
+- **Fails fast when retrying won't help.** A 401/403/404 on the wantlist fails the run immediately (`WantlistAccessError`, no retry). A 403/404 on one release's stats skips that release. Step Functions only retries Lambda service errors and `DiscogsRateLimited`, never `States.ALL`.
+- **Baseline first.** A release seen for the first time is recorded without alerting, so a new signup isn't flooded.
+- **Incremental and idempotent.** Releases checked in the last hour are skipped (so a retried chunk doesn't re-spend API budget). At most one pending alert exists per release; several changes between digests collapse into one entry, and a change that reverses itself (an extra copy sells before the digest) is dropped. `SendDigest` emails un-notified alerts then marks them notified, so a failed send is retried and never loses an alert.
 
 The DynamoDB table is provisioned in [/infrastructure](./infrastructure) via the shared `dynamodb-single-table` module; the Lambdas and state machine are deployed with the Serverless Framework.
 
 ## Digest email
 
-Each run sends one formatted HTML digest (subject `Discogs Wantlist Digest for <username> shipping from <countries>`) with a card per newly-seen listing: cover thumbnail, artist – title linked to the Discogs release, price + shipping, condition/sleeve/format/year/ships-from/posted details, the seller's comments, and a **View listing** button. A plain-text version is included for clients that don't render HTML. All marketplace-sourced text is HTML-escaped and URLs are validated before rendering ([src/digestEmailTemplate.ts](./src/digestEmailTemplate.ts)).
+Each run with at least one change sends one HTML digest (subject `Discogs Wantlist Digest for <username>`) with a card per changed release: cover thumbnail, artist and title linked to the release's sell page (`https://www.discogs.com/sell/release/{id}`), what changed, and a **View copies for sale** button. A plain-text version is included. All Discogs-sourced text is HTML-escaped and image URLs must be https ([src/digestEmailTemplate.ts](./src/digestEmailTemplate.ts)).
 
 Plain-text version of a digest entry:
 
 ```
-Blakroc - Blakroc
-A$649.99 + shipping TBC
-Condition: Mint (M) | Sleeve: Mint (M) | Format: LP, Album + CD, Album | Year: 2009
-Factory Sealed. Australian seller. Indie Record Store
-https://www.discogs.com/sell/item/…
+Khruangbin & Leon Bridges - Texas Sun (2 more for sale and lowest price dropped)
+For sale: 2 → 4
+Lowest price: 45.00 NZD → 38.50 NZD
+https://www.discogs.com/sell/release/14756037
 ```
+
+Prices are compared only within one currency (Discogs reports `lowest_price` in the token owner's currency).
 
 ## Prerequisites
 
-You must [sign up for/create a Discogs app](https://www.discogs.com/settings/developers) to obtain the Discogs authentication variables required below. You must [create a Resend account](https://resend.com/) to obtain the Resend authentication variable required below.
+You need a [Discogs personal access token](https://www.discogs.com/settings/developers) for the shared service token, and a [Resend account](https://resend.com/) for sending email.
 
 ## Running locally
 
 ### Environment variables
 
-- **DISCOGS_CONSUMER_KEY/DISCOGS_CONSUMER_SECRET** OR **DISCOGS_USER_TOKEN** (req - see [Discogs API documentation](http://www.discogs.com/developers/#page:authentication) for more info) - Auth for Discogs app
-- **RESEND_API_KEY** (req) - Auth for Resend account
-- **SENDER_EMAIL** (req) - Email address to send digest from via Resend (domain must be verified in Resend)
-- **DYNAMODB_TABLE** (opt) - Single-table name for state. Set automatically when deployed; when unset (e.g. local dev) state is skipped and every release is re-checked
-- **DISCOGS_THROTTLE_MS** (opt, default `1100`) - Fixed delay between external Discogs calls
-- **RECENTLY_CHECKED_MS** (opt, default `3600000`) - Releases checked more recently than this are skipped
-- **STATE_TTL_MS** / **LISTING_TTL_MS** (opt, default 30 days) - TTL for `ReleaseCheckState` / `MarketplaceListingState` rows
-- **SCRAPER_REQUEST_TIMEOUT_MS** (opt, default `25000`) - Hard per-request timeout for sell-page scrapes
-- **SCRAPER_MAX_ATTEMPTS** (opt, default `4`) - In-process scrape attempts per release (bounded 1-6; trimmed automatically if the combination with the timeout would exceed the Lambda budget)
-- **SCRAPER_CIRCUIT_FAILURE_THRESHOLD** (opt, default `3`) - Consecutive exhausted scrape failures before the warm-container circuit breaker opens
-- **SCRAPER_CIRCUIT_OPEN_MS** (opt, default `120000`) - How long an open circuit fails fast without calling Discogs
-- **SCRAPER_PROFILES** (opt, default `safari_16_0,firefox_117`) - Comma-separated browser TLS profiles; unknown names are ignored with a warning (see `src/scraperConfig.ts`)
-- **DEBUG** (opt) - If true, enables debug logging to console
+- **DISCOGS_USER_TOKEN** (req): shared Discogs personal access token, used when a monitor has no token of its own
+- **RESEND_API_KEY** (req): auth for Resend
+- **SENDER_EMAIL** (req): address the digest is sent from via Resend (domain must be verified in Resend)
+- **DYNAMODB_TABLE** (opt): single-table name for state. Set automatically when deployed; when unset (e.g. local dev) state is skipped, every release is baselined and nothing alerts
+- **DISCOGS_THROTTLE_MS** (opt, default `1100`): minimum gap between Discogs API requests per container
+- **CHUNK_TIME_RESERVE_MS** (opt, default `120000`): `CheckReleases` stops starting new requests when less than this much Lambda time is left
+- **RECENTLY_CHECKED_MS** (opt, default `3600000`): releases checked more recently than this are skipped
+- **STATE_TTL_MS** / **ALERT_TTL_MS** (opt, default 30 days): TTL for `ReleaseStats` / `PriceAlert` rows
+- **DEBUG** (opt): if true, enables debug logging to console
 
-All `SCRAPER_*` values are validated at startup ([src/scraperConfig.ts](./src/scraperConfig.ts)): zero/negative/NaN/absurd values fall back to safe defaults or are clamped, so misconfiguration can never produce a zero-timeout or an unbounded retry loop.
+**All required environment variables above must be set before running `pnpm run dev`. They can also be set via a .env file.**
 
-  **All required environment variables above must be set before `pnpm run dev` command. These can also be set via a .env file.**
-
-E.g. `DISCOGS_USER_TOKEN=YOUR_USER_TOKEN RESEND_API_KEY=YOUR_API_KEY SENDER_EMAIL=you@yourdomain.com pnpm run dev --path test.json`
+E.g. `DISCOGS_USER_TOKEN=YOUR_USER_TOKEN RESEND_API_KEY=YOUR_API_KEY SENDER_EMAIL=you@yourdomain.com pnpm run dev`
 
 ### Event variables
 
-In production the scheduled `dispatchMonitors` Lambda builds the workflow input per registered monitor; locally the `test.json` payload is passed straight to the `GetWantlist` Lambda that starts the workflow - see the [MarketMonitorEvent interface](/src/interfaces.ts) for definition.
-
-#### Example MarketMonitorEvent file/object
-
-An example event file is included in the [test.json](./test.json) file. This should be modified as needed for testing.
+In production the scheduled `dispatchMonitors` Lambda builds the workflow input per registered monitor; locally the [test.json](./test.json) payload is passed straight to the `checkReleases` Lambda (see `MonitorRunInput` in [src/interfaces.ts](./src/interfaces.ts)):
 
 ```
 {
   "username": "YOUR_DISCOGS_USERNAME",
-  "shipsFrom": "Australia, New Zealand",
   "destinationEmail": "you@internet.com"
 }
 ```
 
-Once the [test.json](./test.json) file has been configured, use the following commands to install and run the monitor.
-
 ```
 pnpm install
-pnpm run dev --path test.json
+pnpm run dev
 ```
 
-## Resilience & operations
+## Operations
 
-Discogs **retired the marketplace RSS endpoint** (`/sell/mplistrss`) in June 2026 — it returns a Discogs-branded 403 to every client and must not be restored. Listing discovery now scrapes the public sell page (`/sell/release/{id}`) through [node-tls-client](https://github.com/Sahil1337/node-tls-client), which impersonates a real browser TLS handshake to pass Cloudflare bot management. This is **best-effort by nature**: Discogs/Cloudflare changes can degrade it at any time, so the system is built to degrade per-release, not per-run:
+### Diagnosing runs in CloudWatch
 
-- **One bad release costs one release.** Each release is checked in its own Distributed Map item. Cloudflare blocks rotate the scraper session (fresh cookies + TLS fingerprint) and retry with bounded, jittered backoff; if a release still fails, only that Map item fails. The Map tolerates up to 25% item failures (`ToleratedFailurePercentage`), so `SendDigest` still runs and emails everything that succeeded — it reads the un-notified DynamoDB ledger, never Map output.
-- **Failed scrapes are never recorded as "no listings".** `ReleaseCheckState` is only written after the sell page was actually fetched and parsed (a genuine zero-listing page is verified by sell-page markers before an empty result is trusted). Failed releases keep their old state and are retried by Step Functions now and by the next scheduled run.
-- **A poisoned warm container stops hammering Discogs.** After 3 consecutive releases exhaust their scrape attempts, a module-local circuit breaker opens for 2 minutes and fails fast (typed `circuit_open`, no network calls), letting Step Functions retry later — often on a different container.
-- **Failed digest emails never mark listings notified.** The Resend SDK returns `{ data, error }` without throwing; an `error` is converted to a thrown `EmailSendError`, the `SendDigest` Lambda fails and Step Functions retries. Listings are marked notified strictly after a confirmed send, so the failure mode is a duplicated digest, never a lost listing.
+Workflow steps emit one-line structured JSON logs. Search by `event`:
 
-### Diagnosing incidents in CloudWatch
+`check_chunk_started`, `check_chunk_paused`, `check_run_completed` (with running totals: `checked`, `baselined`, `alerts`, `skippedRecent`, `notFound`, `failed`, `chunks`), `release_alert_recorded`, `release_stats_failed`, `wantlist_unreadable`, `discogs_ratelimit_low`, `digest_send_attempted`, `digest_send_failed`, `digest_send_succeeded`, `digest_mark_notified_succeeded`
 
-Scraper and workflow steps emit one-line structured JSON logs. Search by `event`:
+The execution output also carries the run totals. Logs never include tokens, headers or email addresses.
 
-`scraper_request_start`, `scraper_request_success`, `scraper_retry_scheduled`, `scraper_session_rotated`, `scraper_challenge_detected`, `scraper_request_timeout`, `scraper_attempt_failed`, `scraper_attempts_exhausted`, `scraper_circuit_opened`, `scraper_config_invalid`, `release_check_started`, `release_check_recently_checked_skip`, `release_check_success`, `release_check_failed`, `digest_send_attempted`, `digest_send_failed`, `digest_send_succeeded`, `digest_mark_notified_started`, `digest_mark_notified_succeeded`
+### History
 
-Failures carry a typed `errorType` (`blocked` | `timeout` | `transport` | `server_error` | `rate_limited` | `challenge` | `parse_error` | `circuit_open` | `unexpected`) plus attempt counts, HTTP status, profile and duration. Logs never include tokens, cookies, headers, HTML bodies or email addresses.
-
-### Packaging note (node-tls-client / koffi)
-
-`node-tls-client` loads a native helper via `koffi` and downloads a platform shared library into `/tmp` on first use (the Lambdas are not in a VPC, so they have the required internet egress). Neither can be esbuild-bundled: `serverless.yml` keeps them in `build.esbuild.external` so they ship as real `node_modules`. After any dependency or packaging change, run `pnpm run verify:package` — it packages the service and asserts the koffi Linux x64 binary, node-tls-client and its cookie dependencies are in the artifact and that the generated state machine keeps its tolerated-failure and retry config.
+Until December 2026 the monitor discovered individual listings by reading Discogs sell pages (first the `mplistrss` RSS feed, then the HTML sell page through a browser-TLS client). Cloudflare began refusing those requests (HTTP 403 on every release), and working around bot protection isn't something this project does, so it moved to the official API and its count and lowest-price data. Rows left in DynamoDB by the old design (`LISTING#` rows, `RELEASE#` rows with `lastSeenListingIds`) are ignored or overwritten and expire via TTL.
 
 ## Testing
 
 ```bash
-pnpm run test        # vitest unit tests (scraper, retry, circuit breaker, state, email)
+pnpm run test        # vitest unit tests (API client, change detection, chunked run, digest, email)
 pnpm run typecheck   # tsc --noEmit
 pnpm run lint        # tslint
-pnpm run verify:package  # packages and inspects the artifact + generated ASL
+pnpm run verify:package  # packages and inspects the generated ASL
+LIVE_SMOKE=1 DISCOGS_USER_TOKEN=... pnpm exec vitest run test/liveSmoke.test.ts  # two live API calls
 ```
 
 ## Deployment/Infrastructure
@@ -223,9 +201,7 @@ The SSM parameters are created as placeholders by Terraform; set their real valu
 - `/discogs-market-monitor/discogs_user_token` (SecureString)
 - `/discogs-market-monitor/resend_api_key` (SecureString)
 - `/discogs-market-monitor/sender_email`
-- `/discogs-market-monitor/username`
-- `/discogs-market-monitor/ships_from`
-- `/discogs-market-monitor/destination_email`
+- `/discogs-market-monitor/username`, `/discogs-market-monitor/ships_from`, `/discogs-market-monitor/destination_email` (legacy single-user params, no longer read by the app)
 
 ### First deploy (bootstrap)
 
@@ -251,7 +227,7 @@ The CI pipeline can't deploy itself the first time, so run these once locally wi
 
    This creates the CodeBuild project + webhook + IAM role, the DynamoDB table, and the placeholder SSM parameters.
 
-2. **Set the SSM parameter values** (the six listed above) via console/CLI.
+2. **Set the SSM parameter values** (the token, Resend key and sender email above) via console/CLI.
 
 3. **App** — from the repo root:
 
@@ -264,4 +240,4 @@ The CI pipeline can't deploy itself the first time, so run these once locally wi
 
 After this, every push to `master` redeploys automatically via CodeBuild. The signup UI is a separate stack — see [/frontend/infrastructure](./frontend/infrastructure).
 
-The first scheduled run starts with empty state, so it behaves like a full scan (every current matching listing is "new" and included in one digest). Subsequent runs only surface newly-seen listings.
+The first run for a monitor records a baseline for every release without emailing; later runs email only changes.

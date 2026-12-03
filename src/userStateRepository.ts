@@ -6,12 +6,11 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 
 // Cross-entity cleanup for one user's USER#<userId> partition, which holds
-// both ReleaseCheckState (RELEASE#) and MarketplaceListingState (LISTING#)
-// rows. Unregistering purges the whole partition so a later re-registration
-// starts from a clean slate: stale lastSeenListingIds would otherwise suppress
-// every listing that already existed - permanently, for listings the previous
-// shipsFrom filter excluded - and the recently-checked window would skip the
-// immediate first run outright.
+// ReleaseStats (RELEASE#) and PriceAlert (ALERT#) rows, plus any LISTING# rows
+// left by the retired sell-page scraper. Unregistering purges the whole
+// partition so a later re-registration starts from a clean slate: stale
+// baselines would otherwise compare against snapshots from months ago, and the
+// recently-checked window would skip the immediate first run outright.
 const TABLE_NAME = process.env.DYNAMODB_TABLE || '';
 
 // BatchWriteItem hard limit.

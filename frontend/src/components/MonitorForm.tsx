@@ -19,7 +19,6 @@ interface Status {
 
 interface RegisteredMonitor {
   username: string;
-  shipsFrom: string;
   destinationEmail: string;
   enabled: boolean;
   hasDiscogsToken: boolean;
@@ -27,7 +26,6 @@ interface RegisteredMonitor {
 
 const initialForm = {
   username: '',
-  shipsFrom: '',
   destinationEmail: '',
   discogsToken: '',
 };
@@ -60,9 +58,6 @@ export default function MonitorForm() {
     }
 
     if (action === 'register') {
-      if (!form.shipsFrom.trim()) {
-        errors.push('Enter at least one country to watch.');
-      }
       if (!EMAIL_RE.test(form.destinationEmail.trim())) {
         errors.push('Enter a valid destination email address.');
       }
@@ -104,7 +99,6 @@ export default function MonitorForm() {
       } else {
         const body: Record<string, string> = {
           username,
-          shipsFrom: form.shipsFrom.trim(),
           destinationEmail: form.destinationEmail.trim(),
         };
         if (form.discogsToken.trim()) {
@@ -194,25 +188,6 @@ export default function MonitorForm() {
             </div>
 
             <div>
-              <label htmlFor="shipsFrom" className="field-label">
-                Ships from
-              </label>
-              <input
-                id="shipsFrom"
-                name="shipsFrom"
-                type="text"
-                placeholder="Australia, New Zealand"
-                className="field-input"
-                value={form.shipsFrom}
-                onChange={update('shipsFrom')}
-              />
-              <p className="field-hint">
-                One or more countries, comma separated. Only listings shipping from
-                these are emailed.
-              </p>
-            </div>
-
-            <div>
               <label htmlFor="destinationEmail" className="field-label">
                 Digest email
               </label>
@@ -226,7 +201,10 @@ export default function MonitorForm() {
                 value={form.destinationEmail}
                 onChange={update('destinationEmail')}
               />
-              <p className="field-hint">Where your marketplace digest is sent.</p>
+              <p className="field-hint">
+                Where your digest is sent when a wantlist release gets more copies
+                for sale or a lower lowest price.
+              </p>
             </div>
 
             <div>
@@ -301,8 +279,6 @@ export default function MonitorForm() {
               <dl className="mt-3 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-xs text-emerald-100/90">
                 <dt className="font-semibold">Username</dt>
                 <dd>{result.username}</dd>
-                <dt className="font-semibold">Ships from</dt>
-                <dd>{result.shipsFrom}</dd>
                 <dt className="font-semibold">Email</dt>
                 <dd>{result.destinationEmail}</dd>
                 <dt className="font-semibold">Private token</dt>

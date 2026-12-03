@@ -5,15 +5,15 @@ import MonitorForm from '../components/MonitorForm.tsx';
 const features = [
   {
     title: 'Wantlist aware',
-    body: 'Scans the Discogs Marketplace for every release on your wantlist — no manual searching.',
+    body: 'Checks the Discogs Marketplace for every release on your wantlist, no manual searching.',
   },
   {
-    title: 'Local listings only',
-    body: 'Filters to the countries you choose, so you only hear about records that ship to you.',
+    title: 'Count and lowest price',
+    body: 'Tracks how many copies of each release are for sale and the lowest price, using the official Discogs API.',
   },
   {
     title: 'One digest, no spam',
-    body: 'Runs on your chosen schedule and emails a single digest of only the newly-seen listings.',
+    body: 'Checks about every 12 hours and emails a single digest only when more copies go on sale or the lowest price drops.',
   },
 ];
 ---
@@ -56,9 +56,9 @@ const features = [
           <span class="text-brand-accent"> the moment they list</span>.
         </h1>
         <p class="mt-5 text-lg leading-relaxed text-brand-muted">
-          The Discogs Wantlist Marketplace Monitor watches the marketplace for records
-          on your wantlist and emails you a digest whenever new copies appear shipping
-          from the countries you care about.
+          The Discogs Wantlist Marketplace Monitor tracks the number of copies for sale
+          and the lowest price for every record on your wantlist, and emails you a
+          digest when more copies appear or the price drops.
         </p>
 
         <ul class="mt-8 space-y-4">

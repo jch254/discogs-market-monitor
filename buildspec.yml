@@ -42,9 +42,8 @@ phases:
       - export COMMIT_MESSAGE="$(git log -1 --pretty=%s 2>/dev/null || echo '')"
       - export COMMIT_SHA="${CODEBUILD_RESOLVED_SOURCE_VERSION:-$CODEBUILD_SOURCE_VERSION}"
       - ./infrastructure/deploy-infrastructure.bash
-      # Packages and asserts the artifact contains the koffi linux_x64 native
-      # binary + node-tls-client deps, and that the state machine keeps its
-      # tolerated-failure/retry config, before deploying for real.
+      # Packages and asserts the state machine keeps its minimal loop shape and
+      # fail-fast retry config before deploying for real.
       - ./scripts/verify-package.bash
       - ./infrastructure/deploy-serverless.bash
 

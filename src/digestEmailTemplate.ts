@@ -1,11 +1,16 @@
-import { upperFirst } from 'lodash';
-import { TransformedListing } from './interfaces';
+import { Price } from './discogsApi';
+import { PriceAlert } from './priceAlertRepository';
 
-// Builds the digest email body. Marketplace data (titles, comments, seller
-// text) is untrusted, so every interpolated value is HTML-escaped and every
-// URL is validated before it is rendered into the template.
+// Builds the digest email body. Release titles and thumbnails come from the
+// Discogs API (user-generated catalogue data), so every interpolated value is
+// HTML-escaped and every URL is validated before it is rendered.
 
 const DISCOGS_BASE_URL = 'https://www.discogs.com';
+
+export type DigestAlert = Pick<
+  PriceAlert,
+  'releaseId' | 'title' | 'thumbnail' | 'previous' | 'current' | 'reasons'
+>;
 
 export const escapeHtml = (value: string): string =>
   value
@@ -15,136 +20,100 @@ export const escapeHtml = (value: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-// Only http(s) URLs are allowed through; anything else (e.g. javascript:)
-// collapses to undefined so it is simply not rendered as a link/image.
-const safeHttpUrl = (value?: string): string | undefined => {
+// Only https URLs are allowed through; anything else (e.g. javascript:)
+// collapses to undefined so it is simply not rendered.
+const safeHttpsUrl = (value?: string): string | undefined => {
   if (!value) {
     return undefined;
   }
 
   try {
-    const url = new URL(value, DISCOGS_BASE_URL);
+    const url = new URL(value);
 
-    if (url.protocol === 'http:' || url.protocol === 'https:') {
-      return url.toString();
-    }
+    return url.protocol === 'https:' ? url.toString() : undefined;
   } catch {
     return undefined;
   }
-
-  return undefined;
 };
 
-const listingUrl = (listing: TransformedListing): string | undefined =>
-  safeHttpUrl(listing.uri);
+export const sellPageUrl = (releaseId: number): string =>
+  `${DISCOGS_BASE_URL}/sell/release/${Math.trunc(Number(releaseId))}`;
 
-const releaseUrl = (listing: TransformedListing): string | undefined =>
-  listing.releaseId
-    ? `${DISCOGS_BASE_URL}/release/${listing.releaseId}`
-    : undefined;
+// "45.00 NZD": the currency code keeps $-denominated currencies unambiguous.
+export const formatPrice = (price: Price | null | undefined): string =>
+  price ? `${price.value.toFixed(2)} ${price.currency}` : 'none';
 
-export const formatShipsFrom = (shipsFrom: string): string =>
-  shipsFrom
-    .split(',')
-    .map(s => upperFirst(s.trim()))
-    .filter(Boolean)
-    .join(', ');
+const changeLines = (alert: DigestAlert): string[] => {
+  const lines = [
+    `For sale: ${alert.previous.numForSale} → ${alert.current.numForSale}`,
+  ];
 
-const formatPosted = (posted: string): string => {
-  const date = new Date(posted);
+  const lowestChanged =
+    formatPrice(alert.previous.lowestPrice) !== formatPrice(alert.current.lowestPrice);
 
-  if (Number.isNaN(date.getTime())) {
-    return posted;
+  lines.push(
+    lowestChanged
+      ? `Lowest price: ${formatPrice(alert.previous.lowestPrice)} → ${formatPrice(
+        alert.current.lowestPrice,
+      )}`
+      : `Lowest price: ${formatPrice(alert.current.lowestPrice)}`,
+  );
+
+  return lines;
+};
+
+const headline = (alert: DigestAlert): string => {
+  const parts: string[] = [];
+
+  if (alert.reasons.includes('more_for_sale')) {
+    const added = alert.current.numForSale - alert.previous.numForSale;
+    parts.push(`${added} more for sale`);
   }
 
-  return date.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
-};
-
-const formatPrice = (listing: TransformedListing): string => {
-  const hasShipping =
-    listing.shippingPrice && listing.shippingPrice !== 'TBC';
-
-  return hasShipping
-    ? `${listing.price} + ${listing.shippingPrice} shipping`
-    : `${listing.price} + shipping TBC`;
-};
-
-const renderChip = (label: string, value?: string | number): string => {
-  if (value === undefined || value === null || value === '') {
-    return '';
+  if (alert.reasons.includes('price_drop')) {
+    parts.push('lowest price dropped');
   }
 
-  return `<span style="display:inline-block;background:#f1f3f4;color:#202124;border-radius:12px;padding:3px 10px;font-size:12px;margin:0 6px 6px 0;">${escapeHtml(
-    `${label}: ${value}`,
-  )}</span>`;
+  return parts.join(' and ');
 };
 
-const renderListingCard = (listing: TransformedListing): string => {
-  const title = escapeHtml(`${listing.artist} \u2013 ${listing.title}`);
-  const primaryUrl = releaseUrl(listing) ?? listingUrl(listing);
-  const thumbnail = safeHttpUrl(listing.thumbnail);
-  const listingHref = listingUrl(listing);
-
-  const titleHtml = primaryUrl
-    ? `<a href="${primaryUrl}" style="color:#1a0dab;text-decoration:none;">${title}</a>`
-    : title;
+const renderAlertCard = (alert: DigestAlert): string => {
+  const title = escapeHtml(alert.title);
+  const url = sellPageUrl(alert.releaseId);
+  const thumbnail = safeHttpsUrl(alert.thumbnail);
 
   const imageHtml = thumbnail
     ? `<img src="${thumbnail}" alt="${title}" width="96" height="96" style="display:block;width:96px;height:96px;object-fit:cover;border-radius:6px;border:1px solid #e0e0e0;" />`
-    : `<div style="width:96px;height:96px;border-radius:6px;border:1px solid #e0e0e0;background:#f1f3f4;"></div>`;
+    : '<div style="width:96px;height:96px;border-radius:6px;border:1px solid #e0e0e0;background:#f1f3f4;"></div>';
 
-  const chips = [
-    renderChip('Condition', listing.condition),
-    renderChip('Sleeve', listing.sleeveCondition),
-    renderChip('Format', listing.format),
-    listing.year ? renderChip('Year', listing.year) : '',
-    renderChip('Ships from', formatShipsFrom(listing.shipsFrom)),
-    renderChip('Posted', formatPosted(listing.posted)),
-  ]
-    .filter(Boolean)
+  const details = changeLines(alert)
+    .map(
+      line =>
+        `<p style="margin:0 0 4px;font-size:14px;color:#202124;">${escapeHtml(line)}</p>`,
+    )
     .join('');
-
-  const comments = listing.comments
-    ? `<p style="margin:8px 0 0;color:#5f6368;font-size:13px;line-height:1.5;">${escapeHtml(
-        listing.comments,
-      )}</p>`
-    : '';
-
-  const button = listingHref
-    ? `<a href="${listingHref}" style="display:inline-block;margin-top:12px;background:#333333;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;padding:8px 16px;border-radius:4px;">View listing &rarr;</a>`
-    : '';
 
   return `
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border:1px solid #e8eaed;border-radius:8px;margin:0 0 16px;background:#ffffff;">
       <tr>
         <td style="padding:16px;vertical-align:top;width:96px;">${imageHtml}</td>
         <td style="padding:16px 16px 16px 0;vertical-align:top;">
-          <p style="margin:0 0 4px;font-size:16px;font-weight:600;line-height:1.3;">${titleHtml}</p>
+          <p style="margin:0 0 4px;font-size:16px;font-weight:600;line-height:1.3;"><a href="${url}" style="color:#1a0dab;text-decoration:none;">${title}</a></p>
           <p style="margin:0 0 10px;font-size:15px;color:#0b8043;font-weight:600;">${escapeHtml(
-            formatPrice(listing),
+            headline(alert),
           )}</p>
-          <div>${chips}</div>
-          ${comments}
-          ${button}
+          ${details}
+          <a href="${url}" style="display:inline-block;margin-top:12px;background:#333333;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;padding:8px 16px;border-radius:4px;">View copies for sale &rarr;</a>
         </td>
       </tr>
     </table>`;
 };
 
-export const buildDigestHtml = (
-  username: string,
-  shipsFrom: string,
-  listings: TransformedListing[],
-): string => {
-  const cards = listings.map(renderListingCard).join('');
-  const heading = escapeHtml(username);
-  const region = escapeHtml(formatShipsFrom(shipsFrom));
-  const count = listings.length;
-  const plural = count === 1 ? 'listing' : 'listings';
+const summary = (count: number) =>
+  `${count} ${count === 1 ? 'release' : 'releases'} on your wantlist changed`;
+
+export const buildDigestHtml = (username: string, alerts: DigestAlert[]): string => {
+  const cards = alerts.map(renderAlertCard).join('');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -161,9 +130,9 @@ export const buildDigestHtml = (
             <tr>
               <td style="padding:0 0 16px;">
                 <h1 style="margin:0 0 4px;font-size:20px;">Discogs Wantlist Digest</h1>
-                <p style="margin:0;color:#5f6368;font-size:14px;">${count} new ${plural} for <strong>${heading}</strong>${
-    region ? ` shipping from <strong>${region}</strong>` : ''
-  }.</p>
+                <p style="margin:0;color:#5f6368;font-size:14px;">${escapeHtml(
+                  summary(alerts.length),
+                )} for <strong>${escapeHtml(username)}</strong>: more copies for sale or a lower lowest price.</p>
               </td>
             </tr>
             <tr>
@@ -171,7 +140,7 @@ export const buildDigestHtml = (
             </tr>
             <tr>
               <td style="padding:8px 0 0;color:#9aa0a6;font-size:12px;text-align:center;">
-                Sent by Discogs Market Monitor.
+                Sent by Discogs Market Monitor. Tracks the number for sale and the lowest price for each wantlist release.
               </td>
             </tr>
           </table>
@@ -183,38 +152,17 @@ export const buildDigestHtml = (
 };
 
 // Plain-text fallback for clients that do not render HTML.
-export const buildDigestText = (
-  username: string,
-  shipsFrom: string,
-  listings: TransformedListing[],
-): string => {
-  const region = formatShipsFrom(shipsFrom);
+export const buildDigestText = (username: string, alerts: DigestAlert[]): string => {
   const lines: string[] = [
-    `Discogs Wantlist Digest for ${username}${
-      region ? ` shipping from ${region}` : ''
-    }`,
+    `Discogs Wantlist Digest for ${username}`,
+    `${summary(alerts.length)}: more copies for sale or a lower lowest price.`,
     '',
   ];
 
-  listings.forEach(listing => {
-    lines.push(`${listing.artist} - ${listing.title}`);
-    lines.push(formatPrice(listing));
-    lines.push(
-      `Condition: ${listing.condition} | Sleeve: ${listing.sleeveCondition} | Format: ${listing.format}${
-        listing.year ? ` | Year: ${listing.year}` : ''
-      }`,
-    );
-
-    if (listing.comments) {
-      lines.push(listing.comments);
-    }
-
-    const link = listingUrl(listing) ?? releaseUrl(listing);
-
-    if (link) {
-      lines.push(link);
-    }
-
+  alerts.forEach((alert) => {
+    lines.push(`${alert.title} (${headline(alert)})`);
+    lines.push(...changeLines(alert));
+    lines.push(sellPageUrl(alert.releaseId));
     lines.push('');
   });
 

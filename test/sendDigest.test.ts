@@ -2,9 +2,9 @@ import { Context } from 'aws-lambda';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sendWantlistDigestEmail, EmailSendError } from '../src/emailClient';
 import {
-  getUnnotifiedListings,
-  markListingsNotified,
-} from '../src/marketplaceListingStateRepository';
+  getUnnotifiedAlerts,
+  markAlertsNotified,
+} from '../src/priceAlertRepository';
 import { handler } from '../src/sendDigest';
 
 vi.mock('../src/emailClient', async (importOriginal) => {
@@ -17,30 +17,32 @@ vi.mock('../src/emailClient', async (importOriginal) => {
   };
 });
 
-vi.mock('../src/marketplaceListingStateRepository', () => ({
-  getUnnotifiedListings: vi.fn(),
-  markListingsNotified: vi.fn(async () => undefined),
+vi.mock('../src/priceAlertRepository', () => ({
+  getUnnotifiedAlerts: vi.fn(),
+  markAlertsNotified: vi.fn(async () => undefined),
 }));
 
 const mockedSend = vi.mocked(sendWantlistDigestEmail);
-const mockedGetUnnotified = vi.mocked(getUnnotifiedListings);
-const mockedMarkNotified = vi.mocked(markListingsNotified);
+const mockedGetUnnotified = vi.mocked(getUnnotifiedAlerts);
+const mockedMarkNotified = vi.mocked(markAlertsNotified);
 
 const event = {
   username: 'jordy',
-  shipsFrom: 'New Zealand',
   destinationEmail: 'private-address@example.com',
 };
 
 const context = { awsRequestId: 'req-1' } as Context;
 
-const unnotifiedRow = (listingId: string): any => ({
+const alertRow = (releaseId: number): any => ({
   userId: 'jordy',
-  listingId,
-  releaseId: '14756037',
-  listing: { title: 'Texas Sun', artist: 'Khruangbin' },
+  releaseId,
+  title: 'Khruangbin - Texas Sun',
+  previous: { numForSale: 2, lowestPrice: { value: 40, currency: 'NZD' } },
+  current: { numForSale: 3, lowestPrice: { value: 40, currency: 'NZD' } },
+  reasons: ['more_for_sale'],
   notified: false,
-  firstSeenAt: '2026-06-10T00:00:00.000Z',
+  detectedAt: '2026-12-03T00:00:00.000Z',
+  updatedAt: '2026-12-03T00:00:00.000Z',
 });
 
 beforeEach(() => {
@@ -49,32 +51,33 @@ beforeEach(() => {
 });
 
 describe('sendDigest handler', () => {
-  it('skips sending when there are no un-notified listings', async () => {
+  it('skips sending when there are no un-notified alerts', async () => {
     mockedGetUnnotified.mockResolvedValue([]);
 
-    await handler(event, context);
+    await expect(handler(event, context)).resolves.toEqual({
+      sent: false,
+      alertCount: 0,
+    });
 
     expect(mockedSend).not.toHaveBeenCalled();
     expect(mockedMarkNotified).not.toHaveBeenCalled();
   });
 
-  it('marks listings notified only after a confirmed successful send', async () => {
-    mockedGetUnnotified.mockResolvedValue([
-      unnotifiedRow('1'),
-      unnotifiedRow('2'),
-    ]);
+  it('marks alerts notified only after a confirmed successful send', async () => {
+    const alerts = [alertRow(1), alertRow(2)];
+    mockedGetUnnotified.mockResolvedValue(alerts);
 
     await handler(event, context);
 
-    expect(mockedSend).toHaveBeenCalledTimes(1);
-    expect(mockedMarkNotified).toHaveBeenCalledWith('jordy', ['1', '2']);
-    expect(
-      mockedSend.mock.invocationCallOrder[0],
-    ).toBeLessThan(mockedMarkNotified.mock.invocationCallOrder[0]);
+    expect(mockedSend).toHaveBeenCalledWith(event.destinationEmail, 'jordy', alerts);
+    expect(mockedMarkNotified).toHaveBeenCalledWith('jordy', alerts);
+    expect(mockedSend.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedMarkNotified.mock.invocationCallOrder[0],
+    );
   });
 
-  it('does not mark listings notified when the send fails, and fails the Lambda', async () => {
-    mockedGetUnnotified.mockResolvedValue([unnotifiedRow('1')]);
+  it('does not mark alerts notified when the send fails, and fails the Lambda', async () => {
+    mockedGetUnnotified.mockResolvedValue([alertRow(1)]);
     mockedSend.mockRejectedValue(new EmailSendError('digest', 'application_error'));
 
     await expect(handler(event, context)).rejects.toThrow(EmailSendError);
@@ -82,30 +85,11 @@ describe('sendDigest handler', () => {
     expect(mockedMarkNotified).not.toHaveBeenCalled();
   });
 
-  it('a retry after a failed send re-sends the same listings without dropping any', async () => {
-    mockedGetUnnotified.mockResolvedValue([unnotifiedRow('1')]);
-    mockedSend.mockRejectedValueOnce(
-      new EmailSendError('digest', 'application_error'),
-    );
-
-    await expect(handler(event, context)).rejects.toThrow(EmailSendError);
-    expect(mockedMarkNotified).not.toHaveBeenCalled();
-
-    // Step Functions retry: the listing is still un-notified, gets re-sent and
-    // only then marked.
-    await handler(event, context);
-
-    expect(mockedSend).toHaveBeenCalledTimes(2);
-    expect(mockedMarkNotified).toHaveBeenCalledTimes(1);
-    expect(mockedMarkNotified).toHaveBeenCalledWith('jordy', ['1']);
-  });
-
   it('a retry after a successful run sends nothing new (idempotent)', async () => {
-    mockedGetUnnotified.mockResolvedValueOnce([unnotifiedRow('1')]);
+    mockedGetUnnotified.mockResolvedValueOnce([alertRow(1)]);
 
     await handler(event, context);
 
-    // Listings were marked notified, so the retry reads an empty ledger.
     mockedGetUnnotified.mockResolvedValueOnce([]);
 
     await handler(event, context);

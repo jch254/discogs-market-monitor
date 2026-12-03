@@ -1,14 +1,6 @@
-// Deterministic throttling + retry helpers for external API calls.
-//
-// These replace the in-memory LeakyBucket as the *primary* rate-limit control.
-// An in-memory bucket cannot coordinate across concurrent Lambda invocations, so
-// instead we (a) sleep a fixed amount between every external call and (b) retry
-// rate-limited (HTTP 429) calls with jittered exponential backoff.
-
-// Discogs throttles authenticated requests to 60/min per source IP (1 every
-// ~1000ms). We default to a slightly larger gap for headroom. Configurable via
-// env so it can be tuned without a code change.
-export const THROTTLE_MS = Number(process.env.DISCOGS_THROTTLE_MS) || 1100;
+// Retry helpers for external API calls. Pacing itself lives in discogsApi.ts
+// (one request per THROTTLE_MS per container, honouring Discogs' rate-limit
+// headers); this module only provides sleep and jittered exponential backoff.
 
 export const sleep = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -26,11 +18,10 @@ interface RetryOptions {
   maxDelayMs?: number;
   label?: string;
   // Which errors to retry. Defaults to rate-limit (429) errors only; callers
-  // can widen this (e.g. the sell-page scraper also retries Cloudflare blocks
-  // after rotating its session). Non-matching errors propagate immediately.
+  // can widen this (e.g. the Discogs client also retries 5xx and timeouts).
+  // Non-matching errors propagate immediately.
   shouldRetry?: (error: any) => boolean;
-  // Observability hook invoked just before each backoff sleep, e.g. so the
-  // scraper can emit a structured scraper_retry_scheduled event.
+  // Observability hook invoked just before each backoff sleep.
   onRetryScheduled?: (info: {
     attempt: number;
     maxRetries: number;

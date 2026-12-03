@@ -5,10 +5,11 @@ import { startMonitorExecution } from './monitorWorkflow';
 import { sendRegistrationConfirmationEmail } from './emailClient';
 import { purgeUserState } from './userStateRepository';
 
-// Self-service signup API. A prospective user POSTs their Discogs username, the
-// countries they want to watch and where to email the digest; this registers a
-// monitor that the scheduled dispatcher will run every cycle. DELETE removes a
-// monitor (unsubscribe).
+// Self-service signup API. A prospective user POSTs their Discogs username and
+// where to email the digest; this registers a monitor that the scheduled
+// dispatcher will run every cycle. DELETE removes a monitor (unsubscribe).
+// The old `shipsFrom` country filter is gone (the official API exposes no
+// per-listing data); clients that still send it are accepted and it is ignored.
 //
 // Notes:
 // - Validation is intentionally lightweight (boundary checks only).
@@ -29,7 +30,6 @@ const USERNAME_RE = /^[A-Za-z0-9._-]{1,60}$/;
 
 interface RegisterBody {
   username?: unknown;
-  shipsFrom?: unknown;
   destinationEmail?: unknown;
   discogsToken?: unknown;
 }
@@ -55,9 +55,9 @@ export async function handler(
       return json(404, { message: 'monitor not found' });
     }
 
-    // Purge the user's workflow state (release check state + listing ledger)
+    // Purge the user's workflow state (release snapshots + alert ledger)
     // before removing the monitor row, so a re-registration starts from a
-    // clean slate instead of inheriting stale lastSeenListingIds. Purge-first
+    // clean slate instead of inheriting stale baselines. Purge-first
     // ordering keeps a failed DELETE retryable: if the purge throws, the
     // monitor still exists and the client can simply retry. State rows are
     // keyed by the stored username casing, not the path parameter's.
@@ -87,12 +87,6 @@ export async function handler(
     errors.push('username is required and must be a valid Discogs username');
   }
 
-  if (!isNonEmptyString(body.shipsFrom)) {
-    errors.push(
-      'shipsFrom is required (one or more countries, comma separated)',
-    );
-  }
-
   if (
     !isNonEmptyString(body.destinationEmail) ||
     !EMAIL_RE.test(body.destinationEmail.trim())
@@ -113,7 +107,6 @@ export async function handler(
 
   const monitor = await putMonitor({
     username: (body.username as string).trim(),
-    shipsFrom: (body.shipsFrom as string).trim(),
     destinationEmail: (body.destinationEmail as string).trim(),
     discogsToken: isNonEmptyString(body.discogsToken)
       ? body.discogsToken.trim()
@@ -126,7 +119,6 @@ export async function handler(
     await sendRegistrationConfirmationEmail(
       monitor.destinationEmail,
       monitor.username,
-      monitor.shipsFrom,
     );
   } catch (error: any) {
     // Log only the (address-free) message - never the raw Resend error object.
@@ -135,8 +127,8 @@ export async function handler(
     });
   }
 
-  // Kick off an immediate first run so the user gets their initial digest now
-  // rather than waiting up to 12h for the next scheduled dispatch. Best-effort:
+  // Kick off an immediate first run so the baseline is recorded now rather
+  // than waiting up to 12h for the next scheduled dispatch. Best-effort:
   // the monitor is stored and the schedule will pick it up regardless.
   try {
     await startMonitorExecution(monitor);
