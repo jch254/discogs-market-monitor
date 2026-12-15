@@ -107,6 +107,39 @@ describe('checkReleases handler', () => {
     expect(result.totals).toMatchObject({ alerts: 1, checked: 1 });
   });
 
+  it('compares against the recent peak and low price and stores the advanced reference', async () => {
+    mockedWantlist.mockResolvedValue({ pages: 1, items: 1, releases: [release(1)] });
+    mockedGetStats.mockResolvedValue({
+      userId: 'jordy',
+      releaseId: '1',
+      numForSale: 2,
+      lowestPrice: { value: 45, currency: 'NZD' },
+      reference: {
+        peakNumForSale: 4,
+        lowPrice: { value: 38, currency: 'NZD' },
+        since: new Date().toISOString(),
+      },
+      lastCheckedAt: '2020-01-01T00:00:00.000Z',
+    });
+
+    await handler(input, plentyOfTime);
+
+    expect(mockedRecordChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        previous: { numForSale: 4, lowestPrice: { value: 38, currency: 'NZD' } },
+      }),
+    );
+    expect(mockedPutStats).toHaveBeenCalledWith(
+      expect.objectContaining({
+        numForSale: 3,
+        reference: expect.objectContaining({
+          peakNumForSale: 4,
+          lowPrice: { value: 38, currency: 'NZD' },
+        }),
+      }),
+    );
+  });
+
   it('skips releases checked recently without calling the API', async () => {
     mockedWantlist.mockResolvedValue({ pages: 1, items: 1, releases: [release(1)] });
     mockedGetStats.mockResolvedValue({

@@ -101,7 +101,8 @@ functions:
   sendDigest:
     handler: src/sendDigest.handler
     memorySize: 256
-    timeout: 60
+    # Headroom for marking thousands of alerts notified after a large run.
+    timeout: 300
 
 stepFunctions:
   stateMachines:
