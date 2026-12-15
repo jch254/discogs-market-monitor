@@ -146,8 +146,40 @@ export const getUnnotifiedAlerts = async (
   return alerts;
 };
 
+const MARK_NOTIFIED_CONCURRENCY = 25;
+
+const markOneNotified = async (
+  userId: string,
+  alert: Pick<PriceAlert, 'releaseId' | 'updatedAt'>,
+  notifiedAt: string,
+): Promise<void> => {
+  try {
+    await getDocClient().send(
+      new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: { PK: pk(userId), SK: sk(alert.releaseId) },
+        UpdateExpression: 'SET #notified = :true, notifiedAt = :notifiedAt',
+        ConditionExpression: 'updatedAt = :updatedAt',
+        ExpressionAttributeNames: { '#notified': 'notified' },
+        ExpressionAttributeValues: {
+          ':true': true,
+          ':notifiedAt': notifiedAt,
+          ':updatedAt': alert.updatedAt,
+        },
+      }),
+    );
+  } catch (error: any) {
+    if (error?.name !== 'ConditionalCheckFailedException') {
+      throw error;
+    }
+  }
+};
+
 // Marks the emailed alerts notified. Conditional on updatedAt so an alert that
 // changed after it was read (and so wasn't in this email) stays pending.
+//
+// A big wantlist can produce thousands of alerts in one run, and one update at
+// a time outlasted the Lambda timeout, so updates go out in parallel batches.
 export const markAlertsNotified = async (
   userId: string,
   alerts: Pick<PriceAlert, 'releaseId' | 'updatedAt'>[],
@@ -158,26 +190,11 @@ export const markAlertsNotified = async (
 
   const notifiedAt = new Date().toISOString();
 
-  for (const alert of alerts) {
-    try {
-      await getDocClient().send(
-        new UpdateCommand({
-          TableName: TABLE_NAME,
-          Key: { PK: pk(userId), SK: sk(alert.releaseId) },
-          UpdateExpression: 'SET #notified = :true, notifiedAt = :notifiedAt',
-          ConditionExpression: 'updatedAt = :updatedAt',
-          ExpressionAttributeNames: { '#notified': 'notified' },
-          ExpressionAttributeValues: {
-            ':true': true,
-            ':notifiedAt': notifiedAt,
-            ':updatedAt': alert.updatedAt,
-          },
-        }),
-      );
-    } catch (error: any) {
-      if (error?.name !== 'ConditionalCheckFailedException') {
-        throw error;
-      }
-    }
+  for (let start = 0; start < alerts.length; start += MARK_NOTIFIED_CONCURRENCY) {
+    await Promise.all(
+      alerts
+        .slice(start, start + MARK_NOTIFIED_CONCURRENCY)
+        .map(alert => markOneNotified(userId, alert, notifiedAt)),
+    );
   }
 };

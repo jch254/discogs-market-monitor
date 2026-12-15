@@ -8,6 +8,12 @@ import {
 } from './discogsApi';
 import { MonitorRunState, RunTotals } from './interfaces';
 import { logEvent } from './log';
+import {
+  activeReference,
+  advanceReference,
+  referenceSnapshot,
+  MarketReference,
+} from './marketChange';
 import { recordChange } from './priceAlertRepository';
 import {
   getReleaseStats,
@@ -109,17 +115,24 @@ const checkRelease = async (
   };
 
   let outcome: ReleaseOutcome = 'baselined';
+  let reference: MarketReference;
 
   if (hasBaseline(stored)) {
+    // Compare against the recent peak count and low price, not the last
+    // snapshot, so listing churn and exchange-rate wobble don't alert.
+    const active = activeReference(stored.reference, {
+      numForSale: stored.numForSale,
+      lowestPrice: stored.lowestPrice ?? null,
+    });
+
+    reference = advanceReference(active, snapshot);
+
     const reasons = await recordChange({
       userId,
       releaseId: release.id,
       title: release.title,
       thumbnail: release.thumbnail,
-      previous: {
-        numForSale: stored.numForSale,
-        lowestPrice: stored.lowestPrice ?? null,
-      },
+      previous: referenceSnapshot(active),
       current: snapshot,
     });
 
@@ -133,11 +146,13 @@ const checkRelease = async (
         numForSale: current.numForSale,
       });
     }
+  } else {
+    reference = activeReference(undefined, snapshot);
   }
 
   // Snapshot last: if anything above throws, the next attempt re-compares
   // against the same baseline.
-  await putReleaseStats({ userId, releaseId: release.id, ...snapshot });
+  await putReleaseStats({ userId, releaseId: release.id, ...snapshot, reference });
 
   return outcome;
 };

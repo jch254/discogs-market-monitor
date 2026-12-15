@@ -109,6 +109,7 @@ Key properties:
 - **Rate-limit safe.** Requests are paced to one per `DISCOGS_THROTTLE_MS` (1.1 s, just under Discogs' 60/min authenticated limit). When `X-Discogs-Ratelimit-Remaining` drops to 5 or fewer the client pauses for 10 s, and 429s are retried in-process with jittered exponential backoff. If 429s persist, the chunk fails with `DiscogsRateLimited` and Step Functions retries it after a minute, resuming where it left off.
 - **Fails fast when retrying won't help.** A 401/403/404 on the wantlist fails the run immediately (`WantlistAccessError`, no retry). A 403/404 on one release's stats skips that release. Step Functions only retries Lambda service errors and `DiscogsRateLimited`, never `States.ALL`.
 - **Baseline first.** A release seen for the first time is recorded without alerting, so a new signup isn't flooded.
+- **Compared against recent extremes.** Each release keeps a reference: the highest number for sale and the lowest price seen in the last 14 days. A release alerts only when the count goes past that peak, or the price falls at least 5% below that low. A copy that sells and is relisted doesn't alert, and neither does the daily exchange-rate movement in `lowest_price` (`REFERENCE_WINDOW_MS` and `MIN_PRICE_DROP_RATIO` override the defaults).
 - **Incremental and idempotent.** Releases checked in the last hour are skipped (so a retried chunk doesn't re-spend API budget). At most one pending alert exists per release; several changes between digests collapse into one entry, and a change that reverses itself (an extra copy sells before the digest) is dropped. `SendDigest` emails un-notified alerts then marks them notified, so a failed send is retried and never loses an alert.
 
 The DynamoDB table is provisioned in [/infrastructure](./infrastructure) via the shared `dynamodb-single-table` module; the Lambdas and state machine are deployed with the Serverless Framework.
@@ -127,6 +128,8 @@ https://www.discogs.com/sell/release/14756037
 ```
 
 Prices are compared only within one currency (Discogs reports `lowest_price` in the token owner's currency).
+
+A digest lists at most 50 releases: ones that had no copies for sale come first, then the biggest price drops, then the most copies added. Any others are counted in a closing line and still marked notified.
 
 ## Prerequisites
 

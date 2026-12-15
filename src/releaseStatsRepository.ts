@@ -5,6 +5,7 @@ import {
   PutCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { Price } from './discogsApi';
+import { MarketReference } from './marketChange';
 
 // ReleaseStats: the last marketplace snapshot seen for one wantlist release.
 // Lives in the shared single table:
@@ -29,6 +30,9 @@ export interface ReleaseStats {
   releaseId: string;
   numForSale?: number;
   lowestPrice?: Price | null;
+  // Recent peak count and low price that new snapshots are compared against.
+  // Absent on rows written before it existed; seeded from the snapshot then.
+  reference?: MarketReference;
   lastCheckedAt?: string;
 }
 
@@ -72,6 +76,7 @@ export const putReleaseStats = async (input: {
   releaseId: number;
   numForSale: number;
   lowestPrice: Price | null;
+  reference?: MarketReference;
 }): Promise<void> => {
   if (!isStatsStoreEnabled()) {
     return;
@@ -89,6 +94,7 @@ export const putReleaseStats = async (input: {
         releaseId: String(input.releaseId),
         numForSale: input.numForSale,
         lowestPrice: input.lowestPrice,
+        reference: input.reference,
         lastCheckedAt: now.toISOString(),
         ttl: Math.floor((now.getTime() + STATE_TTL_MS) / 1000),
       },

@@ -112,8 +112,63 @@ const renderAlertCard = (alert: DigestAlert): string => {
 const summary = (count: number) =>
   `${count} ${count === 1 ? 'release' : 'releases'} on your wantlist changed`;
 
+// Most releases listed in one email. A big wantlist can change in thousands of
+// places at once, which no one reads and which bloats the message past what
+// mail clients will show.
+export const MAX_DIGEST_RELEASES = 50;
+
+const priceDropRatio = (alert: DigestAlert): number => {
+  const before = alert.previous.lowestPrice;
+  const after = alert.current.lowestPrice;
+
+  if (!before || !after || before.currency !== after.currency || before.value <= 0) {
+    return 0;
+  }
+
+  return (before.value - after.value) / before.value;
+};
+
+// Most useful first: releases that had no copies for sale, then the biggest
+// price drops, then the most copies added.
+export const rankAlerts = (alerts: DigestAlert[]): DigestAlert[] =>
+  [...alerts].sort((a, b) => {
+    const backA = a.previous.numForSale === 0 ? 1 : 0;
+    const backB = b.previous.numForSale === 0 ? 1 : 0;
+
+    if (backA !== backB) {
+      return backB - backA;
+    }
+
+    const dropDiff = priceDropRatio(b) - priceDropRatio(a);
+
+    if (dropDiff !== 0) {
+      return dropDiff;
+    }
+
+    return (
+      b.current.numForSale - b.previous.numForSale -
+      (a.current.numForSale - a.previous.numForSale)
+    );
+  });
+
+const shownAlerts = (alerts: DigestAlert[]) =>
+  rankAlerts(alerts).slice(0, MAX_DIGEST_RELEASES);
+
+const moreLine = (total: number, shown: number) => {
+  const hidden = total - shown;
+
+  return hidden > 0
+    ? `${hidden} more ${hidden === 1 ? 'release' : 'releases'} changed. Check your wantlist on Discogs for the rest.`
+    : '';
+};
+
 export const buildDigestHtml = (username: string, alerts: DigestAlert[]): string => {
-  const cards = alerts.map(renderAlertCard).join('');
+  const shown = shownAlerts(alerts);
+  const cards = shown.map(renderAlertCard).join('');
+  const more = moreLine(alerts.length, shown.length);
+  const moreHtml = more
+    ? `<p style="margin:0 0 16px;font-size:14px;color:#5f6368;text-align:center;">${escapeHtml(more)}</p>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -136,7 +191,7 @@ export const buildDigestHtml = (username: string, alerts: DigestAlert[]): string
               </td>
             </tr>
             <tr>
-              <td>${cards}</td>
+              <td>${cards}${moreHtml}</td>
             </tr>
             <tr>
               <td style="padding:8px 0 0;color:#9aa0a6;font-size:12px;text-align:center;">
@@ -159,12 +214,20 @@ export const buildDigestText = (username: string, alerts: DigestAlert[]): string
     '',
   ];
 
-  alerts.forEach((alert) => {
+  const shown = shownAlerts(alerts);
+
+  shown.forEach((alert) => {
     lines.push(`${alert.title} (${headline(alert)})`);
     lines.push(...changeLines(alert));
     lines.push(sellPageUrl(alert.releaseId));
     lines.push('');
   });
+
+  const more = moreLine(alerts.length, shown.length);
+
+  if (more) {
+    lines.push(more);
+  }
 
   return lines.join('\n');
 };
